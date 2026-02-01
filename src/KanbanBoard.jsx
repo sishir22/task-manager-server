@@ -30,19 +30,14 @@ import {
 
 function ProductivityGraph({ history }) {
   return (
-    <div className="bg-black/40 p-4 rounded-xl h-64">
+    <div className="bg-black/40 p-4 rounded-xl h-64 min-h-[260px]">
       <h3 className="font-bold mb-2">Productivity</h3>
       <ResponsiveContainer width="100%" height="90%">
         <LineChart data={history}>
           <XAxis dataKey="day" stroke="#aaa" />
           <YAxis stroke="#aaa" />
           <Tooltip />
-          <Line
-            type="monotone"
-            dataKey="done"
-            stroke="#22c55e"
-            strokeWidth={3}
-          />
+          <Line type="monotone" dataKey="done" stroke="#22c55e" strokeWidth={3} />
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -66,10 +61,7 @@ function Achievements({ doneCount, streak }) {
       )}
       <div className="flex flex-col gap-2">
         {badges.map((b, i) => (
-          <div
-            key={i}
-            className="bg-indigo-600/20 border border-indigo-500 p-2 rounded"
-          >
+          <div key={i} className="bg-indigo-600/20 border border-indigo-500 p-2 rounded">
             {b}
           </div>
         ))}
@@ -91,7 +83,7 @@ export default function KanbanBoard({ user }) {
   const [xp, setXp] = useState(0);
   const [level, setLevel] = useState(1);
 
-  /* 🔒 STABLE USER QUERY */
+  /* 🔒 USER QUERY (STABLE) */
   const userTasksQuery = useMemo(() => {
     if (!user) return null;
     return query(
@@ -101,43 +93,52 @@ export default function KanbanBoard({ user }) {
   }, [user]);
 
   /* ---------- FIREBASE SYNC ---------- */
-
   useEffect(() => {
     if (!userTasksQuery) return;
 
-    const unsub = onSnapshot(userTasksQuery, snap => {
-      const grouped = { todo: [], progress: [], done: [] };
-
-      snap.forEach(d => {
-        const task = { id: d.id, ...d.data() };
-        const col = task.column || "todo";
-        grouped[col]?.push(task);
-      });
-
-      setTasks(grouped);
-    });
+    const unsub = onSnapshot(
+      userTasksQuery,
+      snap => {
+        const grouped = { todo: [], progress: [], done: [] };
+        snap.forEach(d => {
+          const task = { id: d.id, ...d.data() };
+          const col = task.column || "todo";
+          grouped[col]?.push(task);
+        });
+        setTasks(grouped);
+      },
+      err => {
+        console.error("Firestore read error:", err);
+      }
+    );
 
     return () => unsub();
   }, [userTasksQuery]);
 
   /* ---------- ADD TASK ---------- */
-
   async function addTask() {
     if (!user) return;
     if (!title.trim() || !deadline) return;
 
-    await addDoc(collection(db, "tasks"), {
-      title: title.trim(),
-      priority,
-      deadline: new Date(deadline), // date + time
-      column: "todo",
-      user: user.uid,
-      createdAt: serverTimestamp()
-    });
+    const ts = new Date(deadline).getTime();
+    if (Number.isNaN(ts)) return;
 
-    setTitle("");
-    setDeadline("");
-    setPriority("medium");
+    try {
+      await addDoc(collection(db, "tasks"), {
+        title: title.trim(),
+        priority,
+        deadline: ts, // ✅ SAFE
+        column: "todo",
+        user: user.uid,
+        createdAt: serverTimestamp()
+      });
+
+      setTitle("");
+      setDeadline("");
+      setPriority("medium");
+    } catch (e) {
+      console.error("Add task failed:", e);
+    }
   }
 
   function findColumn(id) {
@@ -147,7 +148,6 @@ export default function KanbanBoard({ user }) {
   }
 
   /* ---------- DRAG ---------- */
-
   async function handleDragEnd(event) {
     const { active, over } = event;
     if (!over) return;
@@ -156,40 +156,39 @@ export default function KanbanBoard({ user }) {
     const to = over.id;
     if (!from || !to || from === to) return;
 
-    await updateDoc(doc(db, "tasks", active.id), { column: to });
+    try {
+      await updateDoc(doc(db, "tasks", active.id), { column: to });
 
-    if (to === "done") {
-      confetti({ particleCount: 150, spread: 90 });
+      if (to === "done") {
+        confetti({ particleCount: 120, spread: 80 });
 
-      setXp(prev => {
-        const next = prev + 50;
-        if (next >= 100) {
-          setLevel(l => l + 1);
-          return next - 100;
+        setXp(x => (x + 50 >= 100 ? (setLevel(l => l + 1), 0) : x + 50));
+
+        const today = new Date().toDateString();
+        if (localStorage.getItem("lastComplete") !== today) {
+          setStreak(s => s + 1);
+          localStorage.setItem("lastComplete", today);
         }
-        return next;
-      });
 
-      const today = new Date().toDateString();
-      if (localStorage.getItem("lastComplete") !== today) {
-        setStreak(s => s + 1);
-        localStorage.setItem("lastComplete", today);
+        setHistory(h => {
+          const copy = [...h];
+          const e = copy.find(d => d.day === today);
+          e ? (e.done += 1) : copy.push({ day: today, done: 1 });
+          return copy;
+        });
       }
-
-      setHistory(prev => {
-        const copy = [...prev];
-        const entry = copy.find(d => d.day === today);
-        if (entry) entry.done += 1;
-        else copy.push({ day: today, done: 1 });
-        return copy;
-      });
+    } catch (e) {
+      console.error("Drag update failed:", e);
     }
   }
 
   /* ---------- EDIT / DELETE ---------- */
-
   async function deleteTask(id) {
-    await deleteDoc(doc(db, "tasks", id));
+    try {
+      await deleteDoc(doc(db, "tasks", id));
+    } catch (e) {
+      console.error("Delete failed:", e);
+    }
   }
 
   async function editTask(id) {
@@ -197,9 +196,6 @@ export default function KanbanBoard({ user }) {
     if (!t) return;
     await updateDoc(doc(db, "tasks", id), { title: t });
   }
-
-  const total =
-    tasks.todo.length + tasks.progress.length + tasks.done.length;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-black via-indigo-950 to-black text-white">
@@ -223,7 +219,6 @@ export default function KanbanBoard({ user }) {
           <option value="high">🔴 High</option>
         </select>
 
-        {/* DATE + TIME */}
         <input
           type="datetime-local"
           value={deadline}
