@@ -9,7 +9,9 @@ import {
   updateDoc,
   deleteDoc,
   doc,
-  onSnapshot
+  onSnapshot,
+  query,
+  where
 } from "firebase/firestore";
 
 import { db } from "./firebase";
@@ -61,7 +63,10 @@ function Achievements({ doneCount, streak }) {
 
       <div className="flex flex-col gap-2">
         {badges.map((b, i) => (
-          <div key={i} className="bg-indigo-600/20 border border-indigo-500 p-2 rounded">
+          <div
+            key={i}
+            className="bg-indigo-600/20 border border-indigo-500 p-2 rounded"
+          >
             {b}
           </div>
         ))}
@@ -80,16 +85,21 @@ export default function KanbanBoard({ user }) {
 
   const [streak, setStreak] = useState(0);
   const [history, setHistory] = useState([]);
-
   const [xp, setXp] = useState(0);
   const [level, setLevel] = useState(1);
 
-  const colRef = collection(db, "tasks");
+  /* 🔒 USER-SCOPED QUERY */
+  const userTasksQuery = query(
+    collection(db, "tasks"),
+    where("user", "==", user.uid)
+  );
 
-  /* ---------- Firebase sync ---------- */
+  /* ---------- FIREBASE SYNC ---------- */
 
   useEffect(() => {
-    const unsub = onSnapshot(colRef, snap => {
+    if (!user) return;
+
+    const unsub = onSnapshot(userTasksQuery, snap => {
       const grouped = { todo: [], progress: [], done: [] };
 
       snap.forEach(d => {
@@ -102,14 +112,14 @@ export default function KanbanBoard({ user }) {
     });
 
     return () => unsub();
-  }, []);
+  }, [user]);
 
-  /* ---------- Add task ---------- */
+  /* ---------- ADD TASK ---------- */
 
   async function addTask() {
     if (!title.trim()) return;
 
-    await addDoc(colRef, {
+    await addDoc(collection(db, "tasks"), {
       title,
       priority,
       dueDate,
@@ -127,37 +137,29 @@ export default function KanbanBoard({ user }) {
     );
   }
 
-  /* ---------- Drag logic ---------- */
+  /* ---------- DRAG ---------- */
 
   async function handleDragEnd(event) {
     const { active, over } = event;
-
-    // 🚨 Ignore click-only events
     if (!over || !over.id) return;
 
     const from = findColumn(active.id);
     const to = over.id;
 
-    // Must actually move column
     if (!from || !to || from === to) return;
 
     await updateDoc(doc(db, "tasks", active.id), { column: to });
 
-    // 🎉 Only celebrate true drop into Done column
     if (to === "done") {
-      confetti({
-        particleCount: 150,
-        spread: 100,
-        origin: { y: 0.6 }
-      });
+      confetti({ particleCount: 150, spread: 100 });
 
       setXp(prev => {
-        const newXp = prev + 50;
-        if (newXp >= 100) {
+        const next = prev + 50;
+        if (next >= 100) {
           setLevel(l => l + 1);
-          return newXp - 100;
+          return next - 100;
         }
-        return newXp;
+        return next;
       });
 
       const today = new Date().toLocaleDateString();
@@ -165,23 +167,20 @@ export default function KanbanBoard({ user }) {
       setHistory(prev => {
         const copy = [...prev];
         const entry = copy.find(d => d.day === today);
-
         if (entry) entry.done += 1;
         else copy.push({ day: today, done: 1 });
-
         return copy;
       });
 
       const last = localStorage.getItem("lastComplete");
-
       if (last !== today) {
-        setStreak(prev => prev + 1);
+        setStreak(s => s + 1);
         localStorage.setItem("lastComplete", today);
       }
     }
   }
 
-  /* ---------- Delete task ---------- */
+  /* ---------- EDIT / DELETE ---------- */
 
   async function deleteTask(id) {
     await deleteDoc(doc(db, "tasks", id));
@@ -193,14 +192,14 @@ export default function KanbanBoard({ user }) {
     await updateDoc(doc(db, "tasks", id), { title: t });
   }
 
-  const total = tasks.todo.length + tasks.progress.length + tasks.done.length;
+  const total =
+    tasks.todo.length + tasks.progress.length + tasks.done.length;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-black via-indigo-950 to-black text-white">
 
       {/* HEADER */}
       <div className="flex justify-between items-center p-6 bg-black/40 border-b border-gray-800">
-
         <div>
           <p className="font-bold">{user.displayName}</p>
           <p className="text-sm opacity-70">Level {level}</p>
