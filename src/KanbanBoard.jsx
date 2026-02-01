@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DndContext, closestCorners } from "@dnd-kit/core";
 import Column from "./Column";
 import confetti from "canvas-confetti";
@@ -11,7 +11,8 @@ import {
   doc,
   onSnapshot,
   query,
-  where
+  where,
+  serverTimestamp
 } from "firebase/firestore";
 
 import { db } from "./firebase";
@@ -36,7 +37,12 @@ function ProductivityGraph({ history }) {
           <XAxis dataKey="day" stroke="#aaa" />
           <YAxis stroke="#aaa" />
           <Tooltip />
-          <Line type="monotone" dataKey="done" stroke="#22c55e" strokeWidth={3} />
+          <Line
+            type="monotone"
+            dataKey="done"
+            stroke="#22c55e"
+            strokeWidth={3}
+          />
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -47,7 +53,6 @@ function ProductivityGraph({ history }) {
 
 function Achievements({ doneCount, streak }) {
   const badges = [];
-
   if (doneCount >= 5) badges.push("🏅 First 5 tasks");
   if (doneCount >= 20) badges.push("🔥 Productivity Machine");
   if (streak >= 3) badges.push("📆 3-day streak");
@@ -56,11 +61,9 @@ function Achievements({ doneCount, streak }) {
   return (
     <div className="bg-black/40 p-4 rounded-xl">
       <h3 className="font-bold mb-2">Achievements</h3>
-
       {badges.length === 0 && (
         <p className="text-sm opacity-60">Complete tasks to unlock badges</p>
       )}
-
       <div className="flex flex-col gap-2">
         {badges.map((b, i) => (
           <div
@@ -81,54 +84,60 @@ export default function KanbanBoard({ user }) {
   const [tasks, setTasks] = useState({ todo: [], progress: [], done: [] });
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState("medium");
-  const [dueDate, setDueDate] = useState("");
+  const [deadline, setDeadline] = useState("");
 
   const [streak, setStreak] = useState(0);
   const [history, setHistory] = useState([]);
   const [xp, setXp] = useState(0);
   const [level, setLevel] = useState(1);
 
-  /* 🔒 USER-SCOPED QUERY */
-  const userTasksQuery = query(
-    collection(db, "tasks"),
-    where("user", "==", user.uid)
-  );
+  /* 🔒 STABLE USER QUERY */
+  const userTasksQuery = useMemo(() => {
+    if (!user) return null;
+    return query(
+      collection(db, "tasks"),
+      where("user", "==", user.uid)
+    );
+  }, [user]);
 
   /* ---------- FIREBASE SYNC ---------- */
 
   useEffect(() => {
-    if (!user) return;
+    if (!userTasksQuery) return;
 
     const unsub = onSnapshot(userTasksQuery, snap => {
       const grouped = { todo: [], progress: [], done: [] };
 
       snap.forEach(d => {
         const task = { id: d.id, ...d.data() };
-        const col = (task.column || "todo").toLowerCase().trim();
-        if (grouped[col]) grouped[col].push(task);
+        const col = task.column || "todo";
+        grouped[col]?.push(task);
       });
 
       setTasks(grouped);
     });
 
     return () => unsub();
-  }, [user]);
+  }, [userTasksQuery]);
 
   /* ---------- ADD TASK ---------- */
 
   async function addTask() {
-    if (!title.trim()) return;
+    if (!user) return;
+    if (!title.trim() || !deadline) return;
 
     await addDoc(collection(db, "tasks"), {
-      title,
+      title: title.trim(),
       priority,
-      dueDate,
+      deadline: new Date(deadline), // date + time
       column: "todo",
       user: user.uid,
-      createdAt: Date.now()
+      createdAt: serverTimestamp()
     });
 
     setTitle("");
+    setDeadline("");
+    setPriority("medium");
   }
 
   function findColumn(id) {
@@ -141,17 +150,16 @@ export default function KanbanBoard({ user }) {
 
   async function handleDragEnd(event) {
     const { active, over } = event;
-    if (!over || !over.id) return;
+    if (!over) return;
 
     const from = findColumn(active.id);
     const to = over.id;
-
     if (!from || !to || from === to) return;
 
     await updateDoc(doc(db, "tasks", active.id), { column: to });
 
     if (to === "done") {
-      confetti({ particleCount: 150, spread: 100 });
+      confetti({ particleCount: 150, spread: 90 });
 
       setXp(prev => {
         const next = prev + 50;
@@ -162,7 +170,11 @@ export default function KanbanBoard({ user }) {
         return next;
       });
 
-      const today = new Date().toLocaleDateString();
+      const today = new Date().toDateString();
+      if (localStorage.getItem("lastComplete") !== today) {
+        setStreak(s => s + 1);
+        localStorage.setItem("lastComplete", today);
+      }
 
       setHistory(prev => {
         const copy = [...prev];
@@ -171,12 +183,6 @@ export default function KanbanBoard({ user }) {
         else copy.push({ day: today, done: 1 });
         return copy;
       });
-
-      const last = localStorage.getItem("lastComplete");
-      if (last !== today) {
-        setStreak(s => s + 1);
-        localStorage.setItem("lastComplete", today);
-      }
     }
   }
 
@@ -198,40 +204,6 @@ export default function KanbanBoard({ user }) {
   return (
     <div className="min-h-screen bg-gradient-to-br from-black via-indigo-950 to-black text-white">
 
-      {/* HEADER */}
-      <div className="flex justify-between items-center p-6 bg-black/40 border-b border-gray-800">
-        <div>
-          <p className="font-bold">{user.displayName}</p>
-          <p className="text-sm opacity-70">Level {level}</p>
-        </div>
-
-        <div className="flex gap-8 text-center">
-          <div>
-            <p className="text-xl font-bold">{total}</p>
-            <p className="text-sm opacity-70">Total</p>
-          </div>
-          <div>
-            <p className="text-xl font-bold">{tasks.done.length}</p>
-            <p className="text-sm opacity-70">Done</p>
-          </div>
-          <div>
-            <p className="text-xl font-bold">{streak}</p>
-            <p className="text-sm opacity-70">Streak 🔥</p>
-          </div>
-        </div>
-      </div>
-
-      {/* XP BAR */}
-      <div className="px-6 py-2 bg-black/30 border-b border-gray-800">
-        <div className="bg-gray-800 h-4 rounded">
-          <div
-            className="bg-green-500 h-4 rounded transition-all duration-500"
-            style={{ width: `${xp}%` }}
-          />
-        </div>
-        <p className="text-sm mt-1 opacity-70">XP: {xp}/100</p>
-      </div>
-
       {/* ADD BAR */}
       <div className="p-6 flex gap-3 items-center bg-black/30 border-b border-gray-800">
         <input
@@ -251,10 +223,11 @@ export default function KanbanBoard({ user }) {
           <option value="high">🔴 High</option>
         </select>
 
+        {/* DATE + TIME */}
         <input
-          type="date"
-          value={dueDate}
-          onChange={e => setDueDate(e.target.value)}
+          type="datetime-local"
+          value={deadline}
+          onChange={e => setDeadline(e.target.value)}
           className="bg-gray-900 px-3 py-2 rounded"
         />
 
@@ -269,21 +242,18 @@ export default function KanbanBoard({ user }) {
       {/* BOARD */}
       <DndContext collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
         <div className="grid grid-cols-4 gap-6 p-8">
-
           <div className="col-span-3 flex gap-6">
-            <Column id="todo" title="To Do" items={tasks.todo} onEdit={editTask} onDelete={deleteTask}/>
-            <Column id="progress" title="In Progress" items={tasks.progress} onEdit={editTask} onDelete={deleteTask}/>
-            <Column id="done" title="Done" items={tasks.done} onEdit={editTask} onDelete={deleteTask}/>
+            <Column id="todo" title="To Do" items={tasks.todo} onEdit={editTask} onDelete={deleteTask} />
+            <Column id="progress" title="In Progress" items={tasks.progress} onEdit={editTask} onDelete={deleteTask} />
+            <Column id="done" title="Done" items={tasks.done} onEdit={editTask} onDelete={deleteTask} />
           </div>
 
           <div className="flex flex-col gap-6">
             <ProductivityGraph history={history} />
             <Achievements doneCount={tasks.done.length} streak={streak} />
           </div>
-
         </div>
       </DndContext>
-
     </div>
   );
 }
